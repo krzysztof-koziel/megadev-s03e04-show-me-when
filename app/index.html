@@ -13,9 +13,12 @@
       <h1>incidents</h1>
       <p class="sub">sched-prod · tonight</p>
     </header>
-    <main data-testid="board">
-      <div data-testid="loader" class="loader" role="status">Loading incidents…</div>
-      <ul data-testid="incident-list" class="list"></ul>
+    <main data-testid="board" class="board-layout">
+      <section class="list-pane">
+        <div data-testid="loader" class="loader" role="status">Loading incidents…</div>
+        <ul data-testid="incident-list" class="list"></ul>
+      </section>
+      <div class="panel-slot"></div>
     </main>
     <footer>
       <span>sched-prod incident board</span>

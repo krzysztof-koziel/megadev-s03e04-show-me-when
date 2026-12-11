@@ -1,11 +1,15 @@
 import { fetchIncidents, ack } from './api.js';
 
 const board = document.querySelector('[data-testid="board"]');
+const listPane = board.querySelector('.list-pane');
 const list = document.querySelector('[data-testid="incident-list"]');
+const panelSlot = board.querySelector('.panel-slot');
 
+const incidentsById = new Map();
+const rowsById = new Map();
 const ackedIds = new Set();
 const pendingAckIds = new Set();
-let lastIncidentIds = null;
+let selectedId = null;
 let inFlight = false;
 
 const timeFormatter = new Intl.DateTimeFormat(undefined, {
@@ -32,42 +36,114 @@ function escapeHtml(value) {
     .replace(/"/g, '&quot;');
 }
 
-function renderRowAction(id) {
-  if (ackedIds.has(id)) {
-    return '<span data-testid="acked" class="acked">Acked</span>';
+function createRowElement(incident) {
+  const li = document.createElement('li');
+  li.dataset.testid = 'incident-row';
+  li.dataset.id = incident.id;
+  li.className = `row ${incident.severity}`;
+  li.tabIndex = 0;
+
+  const idSpan = document.createElement('span');
+  idSpan.className = 'id';
+  idSpan.textContent = incident.id;
+
+  const sevSpan = document.createElement('span');
+  sevSpan.className = 'sev';
+  sevSpan.textContent = incident.severity;
+
+  const whatSpan = document.createElement('span');
+  whatSpan.className = 'what';
+  whatSpan.textContent = `${incident.service} · ${incident.region} · ${incident.summary}`;
+
+  const timeEl = document.createElement('time');
+  timeEl.dateTime = incident.openedAt;
+  timeEl.textContent = formatLocalTime(incident.openedAt);
+
+  const statusSpan = document.createElement('span');
+  statusSpan.className = 'action';
+  if (ackedIds.has(incident.id)) {
+    const badge = document.createElement('span');
+    badge.dataset.testid = 'acked';
+    badge.className = 'acked';
+    badge.textContent = 'Acked';
+    statusSpan.appendChild(badge);
   }
-  const disabled = pendingAckIds.has(id) ? ' disabled' : '';
-  return `<button type="button" data-testid="ack" class="ack-btn"${disabled}>Ack</button>`;
+
+  li.append(idSpan, sevSpan, whatSpan, timeEl, statusSpan);
+  return li;
 }
 
-function renderRow(incident) {
-  const id = escapeHtml(incident.id);
-  const sev = escapeHtml(incident.severity);
-  const what = `${escapeHtml(incident.service)} · ${escapeHtml(incident.region)} · ${escapeHtml(incident.summary)}`;
-  const iso = escapeHtml(incident.openedAt);
-  const localTime = escapeHtml(formatLocalTime(incident.openedAt));
-  return `<li data-testid="incident-row" data-id="${id}" class="row ${sev}">
-    <span class="id">${id}</span>
-    <span class="sev">${sev}</span>
-    <span class="what">${what}</span>
-    <time datetime="${iso}">${localTime}</time>
-    <span class="action">${renderRowAction(incident.id)}</span>
-  </li>`;
+function updateRowSelection() {
+  for (const [id, li] of rowsById.entries()) {
+    li.classList.toggle('selected', id === selectedId);
+  }
+}
+
+function markRowAcked(id) {
+  const li = rowsById.get(id);
+  if (!li) return;
+  const statusSpan = li.querySelector('.action');
+  if (!statusSpan || statusSpan.querySelector('[data-testid="acked"]')) return;
+  const badge = document.createElement('span');
+  badge.dataset.testid = 'acked';
+  badge.className = 'acked';
+  badge.textContent = 'Acked';
+  statusSpan.replaceChildren(badge);
+}
+
+function renderPanel() {
+  if (!selectedId || !incidentsById.has(selectedId)) {
+    panelSlot.replaceChildren();
+    return;
+  }
+
+  const incident = incidentsById.get(selectedId);
+  const isAcked = ackedIds.has(incident.id);
+  const isPending = pendingAckIds.has(incident.id);
+
+  const panel = document.createElement('aside');
+  panel.dataset.testid = 'incident-panel';
+  panel.dataset.id = incident.id;
+  panel.className = `panel ${incident.severity}`;
+  panel.innerHTML = `
+    <div class="panel-header">
+      <div>
+        <h2 class="panel-id">${escapeHtml(incident.id)}</h2>
+        <span class="panel-sev">${escapeHtml(incident.severity)}</span>
+      </div>
+      <button type="button" class="panel-close" aria-label="Close panel">×</button>
+    </div>
+    <dl class="panel-meta">
+      <div><dt>Service</dt><dd>${escapeHtml(incident.service)}</dd></div>
+      <div><dt>Region</dt><dd>${escapeHtml(incident.region)}</dd></div>
+      <div><dt>Opened</dt><dd><time datetime="${escapeHtml(incident.openedAt)}">${escapeHtml(formatLocalTime(incident.openedAt))}</time></dd></div>
+    </dl>
+    <p class="panel-summary">${escapeHtml(incident.summary)}</p>
+    <div class="panel-actions">
+      ${
+        isAcked
+          ? '<span class="acked">Acked</span>'
+          : `<button type="button" data-testid="panel-ack" class="ack-btn"${isPending ? ' disabled' : ''}>Ack ${escapeHtml(incident.id)}</button>`
+      }
+    </div>
+  `;
+
+  panelSlot.replaceChildren(panel);
 }
 
 function removeLoader() {
-  const loader = board.querySelector('[data-testid="loader"]');
+  const loader = listPane.querySelector('[data-testid="loader"]');
   if (loader) loader.remove();
 }
 
 function syncEmptyState(isEmpty) {
-  const existing = board.querySelector('[data-testid="empty"]');
+  const existing = listPane.querySelector('[data-testid="empty"]');
   if (isEmpty && !existing) {
     const empty = document.createElement('p');
     empty.dataset.testid = 'empty';
     empty.className = 'empty';
     empty.textContent = 'No incidents tonight.';
-    board.insertBefore(empty, list);
+    listPane.insertBefore(empty, list);
   } else if (!isEmpty && existing) {
     existing.remove();
   }
@@ -75,26 +151,61 @@ function syncEmptyState(isEmpty) {
 
 function render(incidents) {
   removeLoader();
-  const nextIds = incidents.map((i) => i.id);
-  const unchanged =
-    lastIncidentIds !== null &&
-    nextIds.length === lastIncidentIds.length &&
-    nextIds.every((id, idx) => id === lastIncidentIds[idx]);
-
   syncEmptyState(incidents.length === 0);
-  if (unchanged) return;
 
-  lastIncidentIds = nextIds;
-  // R1 + R4: newest incidents are rendered at the top of the list on each refresh.
-  list.innerHTML = incidents.map(renderRow).join('');
+  // Incrementally insert newly arrived incidents at the top without removing existing rows.
+  for (let idx = incidents.length - 1; idx >= 0; idx -= 1) {
+    const incident = incidents[idx];
+    incidentsById.set(incident.id, incident);
+    if (!rowsById.has(incident.id)) {
+      const li = createRowElement(incident);
+      rowsById.set(incident.id, li);
+      const nextIncident = incidents[idx + 1];
+      const nextRow = nextIncident ? rowsById.get(nextIncident.id) : null;
+      if (nextRow && nextRow.parentElement === list) {
+        list.insertBefore(li, nextRow);
+      } else {
+        list.appendChild(li);
+      }
+    }
+  }
+
+  updateRowSelection();
 }
 
-list.addEventListener('click', async (event) => {
-  const button = event.target.closest('[data-testid="ack"]');
-  if (!button) return;
-  const row = button.closest('[data-testid="incident-row"]');
+function selectIncident(id) {
+  if (!id || !incidentsById.has(id)) return;
+  selectedId = id;
+  updateRowSelection();
+  renderPanel();
+}
+
+list.addEventListener('click', (event) => {
+  const row = event.target.closest('[data-testid="incident-row"]');
   if (!row) return;
-  const id = row.dataset.id;
+  selectIncident(row.dataset.id);
+});
+
+list.addEventListener('keydown', (event) => {
+  if (event.key !== 'Enter' && event.key !== ' ') return;
+  const row = event.target.closest('[data-testid="incident-row"]');
+  if (!row) return;
+  event.preventDefault();
+  selectIncident(row.dataset.id);
+});
+
+panelSlot.addEventListener('click', async (event) => {
+  if (event.target.closest('.panel-close')) {
+    selectedId = null;
+    updateRowSelection();
+    renderPanel();
+    return;
+  }
+
+  const button = event.target.closest('[data-testid="panel-ack"]');
+  if (!button) return;
+  const panel = button.closest('[data-testid="incident-panel"]');
+  const id = panel?.dataset.id;
   if (!id || ackedIds.has(id) || pendingAckIds.has(id)) return;
 
   pendingAckIds.add(id);
@@ -103,15 +214,11 @@ list.addEventListener('click', async (event) => {
     await ack(id);
     ackedIds.add(id);
     pendingAckIds.delete(id);
-    const liveRow = list.querySelector(`[data-testid="incident-row"][data-id="${CSS.escape(id)}"]`);
-    const actionSlot = liveRow?.querySelector('.action');
-    if (actionSlot) {
-      actionSlot.innerHTML = renderRowAction(id);
-    }
+    markRowAcked(id);
+    if (selectedId === id) renderPanel();
   } catch (err) {
     pendingAckIds.delete(id);
-    const liveBtn = list.querySelector(`[data-testid="incident-row"][data-id="${CSS.escape(id)}"] [data-testid="ack"]`);
-    if (liveBtn) liveBtn.disabled = false;
+    if (selectedId === id) renderPanel();
     console.error('ack failed', id, err);
   }
 });
