@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="build" content="__BUILD_SHA__" />
+    <title>sched-prod · incidents</title>
+    <link rel="stylesheet" href="style.css" />
+    <script type="module" src="app.js"></script>
+  </head>
+  <body>
+    <header>
+      <h1>incidents</h1>
+      <p class="sub">sched-prod · tonight</p>
+    </header>
+    <main data-testid="board">
+      <div data-testid="loader" class="loader" role="status">Loading incidents…</div>
+      <ul data-testid="incident-list" class="list"></ul>
+    </main>
+    <footer>
+      <span>sched-prod incident board</span>
+      <span class="build">build <code data-testid="build-sha">__BUILD_SHA__</code></span>
+    </footer>
+  </body>
+</html>
